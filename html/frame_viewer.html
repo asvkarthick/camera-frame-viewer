@@ -78,6 +78,21 @@
   </section>
 
   <section>
+    <h2>1b · Test pattern generator</h2>
+    <label class="row"><span>Pattern</span><select id="gPattern"></select></label>
+    <div class="hint" id="gDesc"></div>
+    <label class="row g-cell"><span>Cell size (px)</span><input type="number" id="gCell" value="32" min="1"></label>
+    <label class="row g-color"><span>Colour</span><input type="color" id="gColor" value="#ff8000" style="height:30px;padding:2px"></label>
+    <label class="row g-seed"><span>Seed</span><input type="number" id="gSeed" value="1" min="0"></label>
+    <div class="g-raw">
+      <label class="chk"><input type="checkbox" id="gLinear"> RAW: linear sensor-like data</label>
+      <label class="row"><span>RAW pedestal</span><input type="number" id="gBlack" value="0" min="0"></label>
+    </div>
+    <div class="btns"><button class="primary" id="genBtn">Generate</button><button id="genDl">Download generated</button></div>
+    <div class="hint">Generated in the image type &amp; size of section 2 (YUV uses the matrix/range of section 3). While a pattern is active, changing those settings regenerates it.</div>
+  </section>
+
+  <section>
     <h2>2 · Image type &amp; size</h2>
     <label class="row"><span>Image type</span>
       <select id="fmt">
@@ -187,7 +202,7 @@
     <div id="pix">—</div>
   </div>
   <div id="view">
-    <div id="empty">Load a frame file, choose its image type and resolution,<br>then press <b>Load &amp; render</b>.</div>
+    <div id="empty">Load a frame file, choose its image type and resolution,<br>then press <b>Load &amp; render</b> — or create a frame with the <b>Test pattern generator</b>.</div>
     <div id="stage" class="hidden"><canvas id="cv"></canvas><div id="sel" class="hidden"></div></div>
   </div>
   <footer id="status">Ready.</footer>
@@ -504,6 +519,120 @@ function pixelInfo(fr, x, y) {
   const i = (y * fr.width + x) * 3; return `R=${fr.rgb[i]} G=${fr.rgb[i + 1]} B=${fr.rgb[i + 2]}`;
 }
 const outputExt = s => ({ BAYER_RGGB: 'raw', BAYER_BGGR: 'raw', RAW8: 'raw8', RAW10: 'raw10', RGB888: 'rgb888' }[s.fmt] || s.fmt.toLowerCase());
+
+// ---------------------------------------------------------------------------
+// Test pattern generator (mirrors pattern_rgb / frame_from_rgb / generate in framecore.py)
+// ---------------------------------------------------------------------------
+const PATTERNS = {
+  colorbars: '8 vertical 75% colour bars: white, yellow, cyan, green, magenta, red, blue, black',
+  ramp_h: 'Horizontal gray ramp, black (left) to white (right)',
+  ramp_v: 'Vertical gray ramp, black (top) to white (bottom)',
+  rgb_ramp: 'Three horizontal bands with R, G and B ramps',
+  checker: 'Black/white checkerboard, square size = cell',
+  grid: 'White grid every `cell` pixels on black, red centre cross-hair',
+  zoneplate: 'Circular zone plate, frequency rises to Nyquist at the edge (aliasing / demosaic test)',
+  colorchecker: '24-patch colour checker (approximate sRGB values of the classic chart)',
+  solid: 'Single flat colour',
+  noise: 'Uniform random RGB noise (deterministic for a given seed)',
+  composite: 'Colour bars + hue ramp + gray ramp + fine checker + orange disc'
+};
+const BARS = [[1,1,1],[1,1,0],[0,1,1],[0,1,0],[1,0,1],[1,0,0],[0,0,1],[0,0,0]];
+const COLORCHECKER = [[115,82,68],[194,150,130],[98,122,157],[87,108,67],[133,128,177],[103,189,170],
+  [214,126,44],[80,91,166],[193,90,99],[94,60,108],[157,188,64],[224,163,46],
+  [56,61,150],[70,148,73],[175,54,60],[231,199,31],[187,86,149],[8,133,161],
+  [243,243,242],[200,200,200],[160,160,160],[122,122,121],[85,85,85],[52,52,52]].map(c => c.map(v => v / 255));
+const YUV_KRB = { bt601: [0.299, 0.114], bt709: [0.2126, 0.0722] };
+
+function hash01(x, y, s) {
+  let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(s, 2246822519 | 0)) >>> 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
+  h = (h ^ (h >>> 16)) >>> 0;
+  return h / 4294967296;
+}
+
+// Float64Array w*h*3, RGB 0..1
+function patternRGB(name, w, h, o) {
+  o = Object.assign({ cell: 32, color: [255, 255, 255], seed: 1 }, o);
+  if (!PATTERNS[name]) throw new Error('Unknown pattern ' + name);
+  const cell = Math.max(1, o.cell | 0), out = new Float64Array(w * h * 3);
+  const put = (i, r, g, b) => { out[3 * i] = r; out[3 * i + 1] = g; out[3 * i + 2] = b; };
+  const cx = (w - 1) / 2, cy = (h - 1) / 2, R = Math.max(w, h) / 2;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x;
+    switch (name) {
+      case 'colorbars': { const b = BARS[Math.min(Math.floor(x * 8 / w), 7)]; put(i, b[0] * 0.75, b[1] * 0.75, b[2] * 0.75); break; }
+      case 'ramp_h': { const v = x / Math.max(w - 1, 1); put(i, v, v, v); break; }
+      case 'ramp_v': { const v = y / Math.max(h - 1, 1); put(i, v, v, v); break; }
+      case 'rgb_ramp': { const band = Math.min(Math.floor(y * 3 / h), 2), v = x / Math.max(w - 1, 1);
+        out[3 * i + band] = v; break; }
+      case 'checker': { const v = (Math.floor(x / cell) + Math.floor(y / cell)) % 2 === 0 ? 1 : 0; put(i, v, v, v); break; }
+      case 'grid': {
+        if (x === (w >> 1) || y === (h >> 1)) put(i, 1, 0, 0);
+        else if (x % cell === 0 || y % cell === 0 || x === w - 1 || y === h - 1) put(i, 1, 1, 1);
+        break; }
+      case 'zoneplate': { const r2 = (x - cx) * (x - cx) + (y - cy) * (y - cy), v = 0.5 + 0.5 * Math.cos(Math.PI * r2 / (2 * R));
+        put(i, v, v, v); break; }
+      case 'colorchecker': {
+        const col = Math.floor(x * 6 / w), row = Math.floor(y * 4 / h);
+        const fx = (x * 6 - col * w) / w, fy = (y * 4 - row * h) / h;
+        if (fx >= 0.08 && fx < 0.92 && fy >= 0.08 && fy < 0.92) { const c = COLORCHECKER[row * 6 + col]; put(i, c[0], c[1], c[2]); }
+        else put(i, 0.1, 0.1, 0.1);
+        break; }
+      case 'solid': put(i, o.color[0] / 255, o.color[1] / 255, o.color[2] / 255); break;
+      case 'noise': put(i, hash01(x, y, o.seed * 3), hash01(x, y, o.seed * 3 + 1), hash01(x, y, o.seed * 3 + 2)); break;
+      case 'composite': {
+        if (y < h * 0.45) { const b = BARS[Math.min(Math.floor(x * 8 / w), 7)]; put(i, b[0] * 0.85, b[1] * 0.85, b[2] * 0.85); }
+        else if (y < h * 0.65) put(i, x / w, 1 - x / w, (x / w) ** 2);
+        else put(i, x / w, x / w, x / w);
+        if ((x - w * 0.75) ** 2 + (y - h * 0.82) ** 2 < (h * 0.12) ** 2) put(i, 0.95, 0.55, 0.15);
+        if (y >= h * 0.65 && x < w * 0.25 && (Math.floor(x / 2) + Math.floor(y / 2)) % 2 === 0) put(i, 1, 1, 1);
+        break; }
+    }
+  }
+  return out;
+}
+
+function frameFromRGB(img, w, h, s, o) {
+  o = Object.assign({ linear: false, black: 0, matrix: 'bt601', range: 'limited' }, o);
+  const kind = specKind(s), N = w * h;
+  if (kind === 'rgb') { const rgb = new Uint8Array(N * 3); for (let i = 0; i < N * 3; i++) rgb[i] = toU8(img[i] * 255);
+    return { kind, width: w, height: h, rgb }; }
+  if (kind === 'raw') {
+    const bits = bitDepth(s), maxv = (1 << bits) - 1, bl = Math.max(0, Math.min(o.black | 0, maxv - 1));
+    const cfa = cfaPattern(s), idx = cfa ? cfaIdx(cfa) : null, raw = new Uint16Array(N);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      let v = cfa ? img[3 * i + idx[((y & 1) << 1) | (x & 1)]] : img[3 * i] * 0.299 + img[3 * i + 1] * 0.587 + img[3 * i + 2] * 0.114;
+      if (o.linear) v = Math.pow(v, 2.2);
+      const q = Math.floor(bl + v * (maxv - bl) + 0.5); raw[i] = q < 0 ? 0 : q > maxv ? maxv : q;
+    }
+    return { kind, width: w, height: h, raw, bits, cfa };
+  }
+  const [kr, kb] = YUV_KRB[o.matrix], kg = 1 - kr - kb, lim = o.range === 'limited';
+  const Y8 = new Float64Array(N), U8 = new Float64Array(N), V8 = new Float64Array(N);
+  for (let i = 0; i < N; i++) {
+    const R = img[3 * i], G = img[3 * i + 1], B = img[3 * i + 2];
+    const Y = kr * R + kg * G + kb * B, U = (B - Y) / (2 * (1 - kb)), V = (R - Y) / (2 * (1 - kr));
+    if (lim) { Y8[i] = 16 + 219 * Y; U8[i] = 128 + 224 * U; V8[i] = 128 + 224 * V; }
+    else { Y8[i] = 255 * Y; U8[i] = 128 + 255 * U; V8[i] = 128 + 255 * V; }
+  }
+  const [sx, sy] = CHROMA[s.fmt], cw = ceilDiv(w, sx), ch = ceilDiv(h, sy);
+  const y8 = new Uint8Array(N); for (let i = 0; i < N; i++) y8[i] = toU8(Y8[i]);
+  const sub = P => { const out = new Uint8Array(cw * ch);
+    for (let r = 0; r < ch; r++) for (let c = 0; c < cw; c++) { let acc = 0;
+      for (let i = 0; i < sy; i++) for (let j = 0; j < sx; j++)   // edge pixels replicated
+        acc += P[Math.min(r * sy + i, h - 1) * w + Math.min(c * sx + j, w - 1)];
+      out[r * cw + c] = toU8(acc / (sx * sy)); }
+    return out; };
+  return { kind, width: w, height: h, y: y8, u: sub(U8), v: sub(V8), cw, ch, sx, sy };
+}
+
+// Returns { frame, bytes, spec } in the (tightly packed) format of s
+function generatePattern(name, s, o) {
+  const tight = withSize(s, s.width, s.height);
+  const fr = frameFromRGB(patternRGB(name, s.width, s.height, o), s.width, s.height, tight, o);
+  return { frame: fr, bytes: encode(fr, tight), spec: tight };
+}
 // CORE-END
 // ============================================================================
 
@@ -511,7 +640,7 @@ const outputExt = s => ({ BAYER_RGGB: 'raw', BAYER_BGGR: 'raw', RAW8: 'raw8', RA
 // UI
 // ----------------------------------------------------------------------------
 const $ = id => document.getElementById(id);
-const st = { buf: null, name: 'frame', spec: null, original: null, current: null, rgb: null, zoom: 'fit' };
+const st = { gen: null, buf: null, name: 'frame', spec: null, original: null, current: null, rgb: null, zoom: 'fit' };
 const cv = $('cv'), ctx = cv.getContext('2d');
 
 function status(msg, cls) { $('status').innerHTML = cls ? `<span class="${cls}">${msg}</span>` : msg; }
@@ -547,6 +676,7 @@ function updateVisibility() {
 function loadFile(file) {
   const rd = new FileReader();
   rd.onload = () => {
+    st.gen = null;
     st.buf = new Uint8Array(rd.result); st.name = file.name.replace(/\.[^.]*$/, '');
     $('fileInfo').textContent = `${file.name} — ${st.buf.length.toLocaleString()} bytes`;
     autoDetectFromName(file.name);
@@ -560,10 +690,21 @@ function autoDetectFromName(name) {
   if (m) { $('width').value = m[1]; $('height').value = m[2]; }
 }
 
+function genOpts() {
+  const hex = $('gColor').value;
+  return { cell: num('gCell'), seed: num('gSeed'), linear: $('gLinear').checked, black: num('gBlack'),
+    color: [1, 3, 5].map(k => parseInt(hex.substr(k, 2), 16)), matrix: $('matrix').value, range: $('range').value };
+}
 function load() {
-  if (!st.buf) { status('Choose a file first.', 'warn'); return; }
+  if (!st.buf && !st.gen) { status('Choose a file or generate a test pattern first.', 'warn'); return; }
   try {
     st.spec = readSpec();
+    if (st.gen) {                       // regenerate with current type / size / options
+      const g = generatePattern(st.gen, st.spec, genOpts());
+      st.buf = g.bytes; st.spec = g.spec;
+      st.name = `pattern_${st.gen}_${st.spec.width}x${st.spec.height}`;
+      $('fileInfo').textContent = `[generated] ${st.name}.${outputExt(st.spec)} — ${st.buf.length.toLocaleString()} bytes`;
+    }
     st.original = decode(st.buf, st.spec);
   } catch (e) { status('Error: ' + e.message, 'err'); return; }
   st.current = st.original;
@@ -689,6 +830,23 @@ $('dlRaw').onclick = () => {
 };
 
 updateVisibility();
+
+// ---------- test pattern generator UI
+Object.keys(PATTERNS).forEach(k => $('gPattern').add(new Option(k, k)));
+function updateGenVisibility() {
+  const p = $('gPattern').value, show = (sel, on) => document.querySelectorAll(sel).forEach(e => e.classList.toggle('hidden', !on));
+  $('gDesc').textContent = PATTERNS[p];
+  show('.g-cell', p === 'checker' || p === 'grid'); show('.g-color', p === 'solid'); show('.g-seed', p === 'noise');
+  show('.g-raw', FORMATS[$('fmt').value] === 'raw');
+}
+$('gPattern').addEventListener('change', () => { updateGenVisibility(); if (st.gen) { st.gen = $('gPattern').value; load(); } });
+['gCell', 'gColor', 'gSeed', 'gLinear', 'gBlack'].forEach(id => $(id).addEventListener('change', () => st.gen && load()));
+$('fmt').addEventListener('change', updateGenVisibility);
+['matrix', 'range'].forEach(id => $(id).addEventListener('change', () => st.gen && load()));
+$('genBtn').onclick = () => { st.gen = $('gPattern').value; $('offset').value = 0; $('stride').value = 0; $('frame').value = 0; load(); };
+$('genDl').onclick = () => { if (!st.gen || !st.buf) { status('Generate a pattern first.', 'warn'); return; }
+  download(new Blob([st.buf]), `${st.name}.${outputExt(st.spec)}`); };
+updateGenVisibility();
 </script>
 </body>
 </html>
