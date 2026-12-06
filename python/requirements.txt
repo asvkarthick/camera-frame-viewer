@@ -1,0 +1,4 @@
+numpy>=1.21
+Pillow>=8.0
+# optional: nicer on-screen window for the CLI --show option
+matplotlib>=3.5
