@@ -14,6 +14,17 @@ Examples
 
   # Guess the resolution from the file size
   python frame_viewer_cli.py in.yuv -f YUV420P --guess
+
+  # Test pattern generator: 1920x1080 colour bars as NV12, plus a preview PNG
+  python frame_viewer_cli.py --pattern colorbars -f NV12 -W 1920 -H 1080 \
+         --gen-out bars_1920x1080.nv12 -o bars.png
+
+  # Zone plate as linear MIPI RAW10 Bayer GRBG with a 64 pedestal
+  python frame_viewer_cli.py --pattern zoneplate -f RAW10 --cfa GRBG -W 1280 -H 720 \
+         --linear --pedestal 64 --gen-out zp.raw10 -o zp.png --black-level 64 --gamma
+
+  # List patterns
+  python frame_viewer_cli.py --list-patterns
 """
 import argparse
 import os
@@ -29,8 +40,8 @@ def build_parser() -> argparse.ArgumentParser:
         description="Render headerless camera frames (Bayer/RAW/YUV/RGB) to RGB888.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="Formats: " + ", ".join(fc.FORMATS))
-    p.add_argument("input", help="input frame file")
-    p.add_argument("-f", "--format", required=True, type=str.upper, choices=list(fc.FORMATS),
+    p.add_argument("input", nargs="?", help="input frame file (omit when using --pattern)")
+    p.add_argument("-f", "--format", type=str.upper, choices=list(fc.FORMATS),
                    help="image type")
     p.add_argument("-W", "--width", type=int, help="frame width in pixels")
     p.add_argument("-H", "--height", type=int, help="frame height in pixels")
@@ -61,6 +72,18 @@ def build_parser() -> argparse.ArgumentParser:
     t = p.add_argument_group("crop / downscale (output keeps the input format)")
     t.add_argument("--crop", help="x,y,w,h crop rectangle (auto-aligned to the format)")
     t.add_argument("--downscale", type=int, default=1, help="integer downscale factor (box filter)")
+    tp = p.add_argument_group("test pattern generator (replaces the input file)")
+    tp.add_argument("--pattern", choices=list(fc.PATTERNS), help="generate this test pattern "
+                    "in the chosen format/size instead of reading a file")
+    tp.add_argument("--list-patterns", action="store_true", help="list patterns and exit")
+    tp.add_argument("--cell", type=int, default=32, help="checker / grid cell size in px")
+    tp.add_argument("--color", default="255,255,255", help="solid pattern colour R,G,B")
+    tp.add_argument("--seed", type=int, default=1, help="noise pattern seed")
+    tp.add_argument("--linear", action="store_true",
+                    help="RAW/Bayer: write linear sensor-like data (2.2 power)")
+    tp.add_argument("--pedestal", type=int, default=0,
+                    help="RAW/Bayer: black-level pedestal added to the generated data")
+    tp.add_argument("--gen-out", help="save the generated frame (in the chosen format)")
     o = p.add_argument_group("output")
     o.add_argument("-o", "--out-png", help="save rendered RGB888 image as PNG")
     o.add_argument("--out-rgb", help="save rendered image as raw RGB888 bytes")
@@ -72,9 +95,38 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
-    a = build_parser().parse_args(argv)
-    with open(a.input, "rb") as fh:
-        buf = fh.read()
+    ap = build_parser()
+    a = ap.parse_args(argv)
+    if a.list_patterns:
+        for k, d in fc.PATTERNS.items():
+            print(f"  {k:13s} {d}")
+        return 0
+    if not a.format:
+        ap.error("-f/--format is required")
+    if a.pattern:
+        if not a.width or not a.height:
+            ap.error("--pattern needs --width and --height")
+        gspec = fc.FrameSpec(a.format, a.width, a.height, bits=a.bits, sensor=a.sensor,
+                             cfa=a.cfa, packing=a.packing, rgb_order=a.rgb_order)
+        color = tuple(int(c) for c in a.color.split(","))
+        _, buf, _ = fc.generate(a.pattern, gspec, cell=a.cell, color=color, seed=a.seed,
+                                linear=a.linear, black=a.pedestal, matrix=a.matrix,
+                                yuv_range=a.yuv_range)
+        a.input = f"pattern_{a.pattern}_{a.width}x{a.height}.{fc.output_extension(gspec)}"
+        a.stride = a.offset = a.frame = 0
+        print(f"Generated pattern '{a.pattern}' as {gspec.fmt} {a.width}x{a.height} "
+              f"({len(buf)} bytes)")
+        if a.gen_out:
+            with open(a.gen_out, "wb") as fh:
+                fh.write(buf)
+            print(f"Saved : {a.gen_out}")
+            if not (a.out_png or a.out_rgb or a.out_raw or a.show):
+                return 0
+    else:
+        if not a.input:
+            ap.error("an input file is required (or use --pattern)")
+        with open(a.input, "rb") as fh:
+            buf = fh.read()
 
     if a.guess:
         spec = fc.FrameSpec(a.format, a.width or 640, a.height or 480, bits=a.bits,

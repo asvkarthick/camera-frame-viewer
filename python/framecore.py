@@ -482,3 +482,160 @@ def pixel_info(fr: Frame, x: int, y: int) -> str:
 def output_extension(spec: FrameSpec) -> str:
     return {"BAYER_RGGB": "raw", "BAYER_BGGR": "raw", "RAW8": "raw8", "RAW10": "raw10",
             "RGB888": "rgb"}.get(spec.fmt, spec.fmt.lower())
+
+
+# ----------------------------------------------------------------------------
+# Test pattern generator
+# ----------------------------------------------------------------------------
+PATTERNS = {
+    "colorbars": "8 vertical 75% colour bars: white, yellow, cyan, green, magenta, red, blue, black",
+    "ramp_h": "Horizontal gray ramp, black (left) to white (right)",
+    "ramp_v": "Vertical gray ramp, black (top) to white (bottom)",
+    "rgb_ramp": "Three horizontal bands with R, G and B ramps",
+    "checker": "Black/white checkerboard, square size = cell",
+    "grid": "White grid every `cell` pixels on black, red centre cross-hair",
+    "zoneplate": "Circular zone plate, frequency rises to Nyquist at the edge (aliasing / demosaic test)",
+    "colorchecker": "24-patch colour checker (approximate sRGB values of the classic chart)",
+    "solid": "Single flat colour",
+    "noise": "Uniform random RGB noise (deterministic for a given seed)",
+    "composite": "Colour bars + hue ramp + gray ramp + fine checker + orange disc",
+}
+
+BARS75 = np.array([[1, 1, 1], [1, 1, 0], [0, 1, 1], [0, 1, 0],
+                   [1, 0, 1], [1, 0, 0], [0, 0, 1], [0, 0, 0]], np.float64) * 0.75
+
+COLORCHECKER = np.array([
+    (115, 82, 68), (194, 150, 130), (98, 122, 157), (87, 108, 67), (133, 128, 177), (103, 189, 170),
+    (214, 126, 44), (80, 91, 166), (193, 90, 99), (94, 60, 108), (157, 188, 64), (224, 163, 46),
+    (56, 61, 150), (70, 148, 73), (175, 54, 60), (231, 199, 31), (187, 86, 149), (8, 133, 161),
+    (243, 243, 242), (200, 200, 200), (160, 160, 160), (122, 122, 121), (85, 85, 85), (52, 52, 52),
+], np.float64) / 255
+
+YUV_KRB = {"bt601": (0.299, 0.114), "bt709": (0.2126, 0.0722)}
+
+
+def _hash01(x, y, s: int) -> np.ndarray:
+    """Deterministic 32-bit integer hash -> [0, 1). Identical to hash01() in the HTML viewer."""
+    M = 0xFFFFFFFF
+    x = x.astype(np.uint64)
+    y = y.astype(np.uint64)
+    h = (x * np.uint64(374761393) + y * np.uint64(668265263)
+         + np.uint64((s * 2246822519) & M)) & np.uint64(M)
+    h = ((h ^ (h >> np.uint64(13))) * np.uint64(1274126177)) & np.uint64(M)
+    h = h ^ (h >> np.uint64(16))
+    return h.astype(np.float64) / 4294967296.0
+
+
+def pattern_rgb(name: str, w: int, h: int, cell: int = 32, color=(255, 255, 255),
+                seed: int = 1) -> np.ndarray:
+    """Return the pattern as float64 HxWx3 RGB in 0..1 (display-referred, sRGB-like)."""
+    if name not in PATTERNS:
+        raise ValueError(f"Unknown pattern '{name}'. Choose from: {', '.join(PATTERNS)}")
+    cell = max(1, int(cell))
+    yy, xx = np.mgrid[0:h, 0:w]
+    img = np.zeros((h, w, 3))
+    if name == "colorbars":
+        img = BARS75[np.minimum(xx * 8 // w, 7)]
+    elif name == "ramp_h":
+        img[:] = (xx / max(w - 1, 1))[..., None]
+    elif name == "ramp_v":
+        img[:] = (yy / max(h - 1, 1))[..., None]
+    elif name == "rgb_ramp":
+        band = np.minimum(yy * 3 // h, 2)
+        r = xx / max(w - 1, 1)
+        for c in range(3):
+            img[..., c] = np.where(band == c, r, 0.0)
+    elif name == "checker":
+        img[:] = (((xx // cell) + (yy // cell)) % 2 == 0)[..., None] * 1.0
+    elif name == "grid":
+        line = (xx % cell == 0) | (yy % cell == 0) | (xx == w - 1) | (yy == h - 1)
+        img[line] = 1.0
+        img[(xx == w // 2) | (yy == h // 2)] = (1.0, 0.0, 0.0)
+    elif name == "zoneplate":
+        cx, cy, R = (w - 1) / 2, (h - 1) / 2, max(w, h) / 2
+        r2 = (xx - cx) * (xx - cx) + (yy - cy) * (yy - cy)
+        img[:] = (0.5 + 0.5 * np.cos(np.pi * r2 / (2 * R)))[..., None]
+    elif name == "colorchecker":
+        img[:] = 0.1
+        col, row = xx * 6 // w, yy * 4 // h
+        fx = (xx * 6 - col * w) / w           # position inside the patch, 0..1
+        fy = (yy * 4 - row * h) / h
+        inside = (fx >= 0.08) & (fx < 0.92) & (fy >= 0.08) & (fy < 0.92)
+        img[inside] = COLORCHECKER[(row * 6 + col)[inside]]
+    elif name == "solid":
+        img[:] = np.asarray(color, np.float64) / 255
+    elif name == "noise":
+        for c in range(3):
+            img[..., c] = _hash01(xx, yy, seed * 3 + c)
+    elif name == "composite":
+        xf, yf = xx.astype(np.float64), yy.astype(np.float64)
+        top = yf < h * 0.45
+        img[top] = (BARS75 / 0.75 * 0.85)[np.minimum((xf[top] * 8 // w).astype(int), 7)]
+        mid = (yf >= h * 0.45) & (yf < h * 0.65)
+        img[mid] = np.stack([xf / w, 1 - xf / w, (xf / w) ** 2], -1)[mid]
+        low = yf >= h * 0.65
+        img[low] = (xf / w)[low][..., None]
+        cx, cy, rad = w * 0.75, h * 0.82, h * 0.12
+        img[(xf - cx) ** 2 + (yf - cy) ** 2 < rad ** 2] = (0.95, 0.55, 0.15)
+        img[low & (xf < w * 0.25) & ((xf // 2 + yf // 2) % 2 == 0)] = 1.0
+    return img
+
+
+def frame_from_rgb(img: np.ndarray, spec: FrameSpec, linear: bool = False, black: int = 0,
+                   matrix: str = "bt601", yuv_range: str = "limited") -> Frame:
+    """Convert a float RGB image (0..1) into a Frame of the format described by `spec`.
+
+    RAW/Bayer: Bayer formats sample the CFA colour of each pixel; mono uses BT.601 luma.
+               `linear` applies a 2.2 power (sensor-like linear data), `black` adds a pedestal.
+    YUV:       RGB -> YUV with the chosen matrix/range, chroma = box average of each sx*sy block.
+    """
+    h, w = img.shape[:2]
+    if spec.kind == "rgb":
+        return Frame("rgb", w, h, rgb=_to_u8(img * 255))
+    if spec.kind == "raw":
+        bits = spec.bit_depth
+        maxv = (1 << bits) - 1
+        bl = max(0, min(int(black), maxv - 1))
+        cfa = spec.cfa_pattern
+        if cfa:
+            cmap = cfa_channel_map(h, w, cfa)
+            v = np.take_along_axis(img, cmap[..., None].astype(np.intp), 2)[..., 0]
+        else:
+            v = img[..., 0] * 0.299 + img[..., 1] * 0.587 + img[..., 2] * 0.114
+        if linear:
+            v = v ** 2.2
+        raw = np.clip(np.floor(bl + v * (maxv - bl) + 0.5), 0, maxv).astype(np.uint16)
+        return Frame("raw", w, h, raw=raw, bits=bits, cfa=cfa)
+    kr, kb = YUV_KRB[matrix]
+    kg = 1 - kr - kb
+    R, G, B = img[..., 0], img[..., 1], img[..., 2]
+    Y = kr * R + kg * G + kb * B
+    U = (B - Y) / (2 * (1 - kb))
+    V = (R - Y) / (2 * (1 - kr))
+    if yuv_range == "limited":
+        Y8, U8, V8 = 16 + 219 * Y, 128 + 224 * U, 128 + 224 * V
+    else:
+        Y8, U8, V8 = 255 * Y, 128 + 255 * U, 128 + 255 * V
+    sx, sy = CHROMA[spec.fmt]
+    cw, ch = _ceil_div(w, sx), _ceil_div(h, sy)
+
+    def sub(P):
+        P = np.pad(P, ((0, ch * sy - h), (0, cw * sx - w)), mode="edge")
+        acc = np.zeros((ch, cw))
+        for i in range(sy):              # same summation order as the JS version
+            for j in range(sx):
+                acc = acc + P[i::sy, j::sx]
+        return _to_u8(acc / (sx * sy))
+
+    return Frame("yuv", w, h, y=_to_u8(Y8), u=sub(U8), v=sub(V8), sx=sx, sy=sy)
+
+
+def generate(name: str, spec: FrameSpec, cell: int = 32, color=(255, 255, 255), seed: int = 1,
+             linear: bool = False, black: int = 0, matrix: str = "bt601",
+             yuv_range: str = "limited"):
+    """Generate a test pattern in the format of `spec`. Returns (frame, bytes, tight_spec)."""
+    tight = spec.with_size(spec.width, spec.height)
+    img = pattern_rgb(name, spec.width, spec.height, cell=cell, color=color, seed=seed)
+    fr = frame_from_rgb(img, tight, linear=linear, black=black, matrix=matrix,
+                        yuv_range=yuv_range)
+    return fr, encode(fr, tight), tight

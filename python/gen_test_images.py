@@ -2,6 +2,8 @@
 """
 gen_test_images.py - writes a synthetic test frame in every supported format.
 
+For single patterns in any format use:  frame_viewer_cli.py --pattern NAME ...
+
   python gen_test_images.py [out_dir] [width] [height]     (default ../samples 640 480)
 """
 import os
@@ -13,24 +15,8 @@ import framecore as fc
 
 
 def scene(w: int, h: int) -> np.ndarray:
-    """Float RGB test scene in 0..1: colour bars, gradients, circle and fine lines."""
-    yy, xx = np.mgrid[0:h, 0:w].astype(np.float64)
-    img = np.zeros((h, w, 3))
-    bars = np.array([[1, 1, 1], [1, 1, 0], [0, 1, 1], [0, 1, 0],
-                     [1, 0, 1], [1, 0, 0], [0, 0, 1], [0, 0, 0]], float) * 0.85
-    top = yy < h * 0.45
-    img[top] = bars[np.minimum((xx[top] * 8 // w).astype(int), 7)]
-    mid = (yy >= h * 0.45) & (yy < h * 0.65)
-    img[mid] = np.stack([xx / w, 1 - xx / w, (xx / w) ** 2], -1)[mid]
-    low = yy >= h * 0.65
-    g = (xx / w)[..., None] * np.ones(3)
-    img[low] = g[low]
-    cx, cy, rad = w * 0.75, h * 0.82, h * 0.12
-    circ = (xx - cx) ** 2 + (yy - cy) ** 2 < rad ** 2
-    img[circ] = [0.95, 0.55, 0.15]
-    lines = low & (xx < w * 0.25) & ((xx // 2 + yy // 2) % 2 == 0)
-    img[lines] = 1.0
-    return img
+    """Float RGB test scene in 0..1 (the 'composite' pattern of the generator)."""
+    return fc.pattern_rgb("composite", w, h)
 
 
 def main():

@@ -6,6 +6,7 @@ frame_viewer_gui.py - desktop Camera Frame Viewer (Tkinter + Pillow + numpy).
 
 Choose the image type, enter width/height, press "Load / Render".
 Drag with the left mouse button on the image to select a crop rectangle.
+"Test pattern generator..." creates a synthetic frame in the selected image type and size.
 """
 import os
 import sys
@@ -34,6 +35,8 @@ class FrameViewer(tk.Tk):
         self.photo = None
         self.scale = 1.0
         self.drag_start = None
+        self.gen = None          # active test-pattern settings (None = frame from a file)
+        self.gen_win = None
         self._build_ui()
         if path:
             self.open_file(path)
@@ -70,6 +73,8 @@ class FrameViewer(tk.Tk):
         lf = ttk.LabelFrame(side, text="Input", padding=4)
         lf.pack(fill=tk.X)
         ttk.Button(lf, text="Open file...", command=self.open_dialog).pack(fill=tk.X)
+        ttk.Button(lf, text="Test pattern generator...",
+                   command=self.open_generator).pack(fill=tk.X, pady=(3, 0))
         self.file_lbl = ttk.Label(lf, text="no file", wraplength=250)
         self.file_lbl.pack(fill=tk.X)
 
@@ -126,8 +131,9 @@ class FrameViewer(tk.Tk):
         ttk.Button(lf, text="Save processed frame (input format)",
                    command=self.save_raw).pack(fill=tk.X)
 
-        for k in ("bayer_view", "matrix", "range"):
-            self.v[k].trace_add("write", lambda *_: self.render())
+        self.v["bayer_view"].trace_add("write", lambda *_: self.render())
+        for k in ("matrix", "range"):
+            self.v[k].trace_add("write", lambda *_: self.load() if self.gen else self.render())
 
         bar = ttk.Frame(main)
         bar.pack(fill=tk.X)
@@ -173,6 +179,7 @@ class FrameViewer(tk.Tk):
         with open(path, "rb") as fh:
             self.buf = fh.read()
         self.path = path
+        self.gen = None
         self.file_lbl.config(text=f"{os.path.basename(path)}\n{len(self.buf):,} bytes")
         self.load()
 
@@ -193,10 +200,17 @@ class FrameViewer(tk.Tk):
         self.load()
 
     def load(self):
-        if self.buf is None:
+        if self.buf is None and self.gen is None:
             return
         try:
             self.spec = self.make_spec()
+            if self.gen is not None:      # regenerate with the current type / size
+                _, self.buf, self.spec = fc.generate(
+                    spec=self.spec, matrix=self.v["matrix"].get(),
+                    yuv_range=self.v["range"].get(), **self.gen)
+                self.path = (f"pattern_{self.gen['name']}_{self.spec.width}x{self.spec.height}"
+                             f".{fc.output_extension(self.spec)}")
+                self.file_lbl.config(text=f"[generated] {self.path}\n{len(self.buf):,} bytes")
             self.original = fc.decode(self.buf, self.spec)
         except Exception as e:  # noqa: BLE001 - show any decoding problem to the user
             self.status.config(text=f"Error: {e}")
@@ -264,6 +278,70 @@ class FrameViewer(tk.Tk):
         self.canvas.delete("all")
         self.canvas.create_image(0, 0, anchor=tk.NW, image=self.photo)
         self.canvas.configure(scrollregion=(0, 0, *size))
+
+    # ------------------------------------------------------ test patterns
+    def open_generator(self):
+        if self.gen_win is not None and self.gen_win.winfo_exists():
+            return self.gen_win.lift()
+        win = self.gen_win = tk.Toplevel(self)
+        win.title("Test pattern generator")
+        win.resizable(False, False)
+        gv = self.gen_vars = {
+            "name": tk.StringVar(value="colorbars"), "cell": tk.StringVar(value="32"),
+            "color": tk.StringVar(value="255,128,0"), "seed": tk.StringVar(value="1"),
+            "black": tk.StringVar(value="0")}
+        self.gen_linear = tk.BooleanVar(value=False)
+        frm = ttk.Frame(win, padding=10)
+        frm.pack(fill=tk.BOTH)
+        ttk.Label(frm, text="Uses the image type, size and format options of the main window.\n"
+                            "YUV output uses the YUV matrix / range of the Rendering panel.",
+                  foreground="#555").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 6))
+        rows = [("Pattern", ttk.Combobox(frm, textvariable=gv["name"], values=list(fc.PATTERNS),
+                                         state="readonly", width=16)),
+                ("Cell size (px)", ttk.Entry(frm, textvariable=gv["cell"], width=10)),
+                ("Solid colour R,G,B", ttk.Entry(frm, textvariable=gv["color"], width=12)),
+                ("Noise seed", ttk.Entry(frm, textvariable=gv["seed"], width=10)),
+                ("RAW pedestal", ttk.Entry(frm, textvariable=gv["black"], width=10))]
+        for i, (lbl, wdg) in enumerate(rows, start=1):
+            ttk.Label(frm, text=lbl).grid(row=i, column=0, sticky="w", pady=2)
+            wdg.grid(row=i, column=1, sticky="we", pady=2)
+        ttk.Checkbutton(frm, text="RAW: linear sensor-like data (2.2 power)",
+                        variable=self.gen_linear).grid(row=6, column=0, columnspan=2, sticky="w")
+        self.gen_desc = ttk.Label(frm, text=fc.PATTERNS["colorbars"], wraplength=320,
+                                  foreground="#555")
+        self.gen_desc.grid(row=7, column=0, columnspan=2, sticky="w", pady=4)
+        gv["name"].trace_add("write", lambda *_: self.gen_desc.config(
+            text=fc.PATTERNS[gv["name"].get()]))
+        bf = ttk.Frame(frm)
+        bf.grid(row=8, column=0, columnspan=2, sticky="we", pady=(6, 0))
+        ttk.Button(bf, text="Generate & view", command=self.generate_pattern).pack(
+            side=tk.LEFT, expand=True, fill=tk.X)
+        ttk.Button(bf, text="Save generated frame...", command=self.save_generated).pack(
+            side=tk.LEFT, expand=True, fill=tk.X)
+
+    def generate_pattern(self):
+        gv = self.gen_vars
+        try:
+            self.gen = dict(name=gv["name"].get(), cell=int(gv["cell"].get() or 32),
+                            color=tuple(int(c) for c in gv["color"].get().split(",")),
+                            seed=int(gv["seed"].get() or 1), linear=self.gen_linear.get(),
+                            black=int(gv["black"].get() or 0))
+            if len(self.gen["color"]) != 3:
+                raise ValueError("Colour must be R,G,B")
+        except ValueError as e:
+            return messagebox.showerror("Test pattern", f"Invalid setting: {e}", parent=self.gen_win)
+        for k in ("stride", "offset", "frame"):
+            self.v[k].set("0")
+        self.load()
+
+    def save_generated(self):
+        if self.gen is None or self.buf is None:
+            return messagebox.showinfo("Test pattern", "Generate a pattern first",
+                                       parent=self.gen_win)
+        p = filedialog.asksaveasfilename(initialfile=self.path, parent=self.gen_win)
+        if p:
+            with open(p, "wb") as fh:
+                fh.write(self.buf)
 
     # --------------------------------------------------------------- mouse
     def img_xy(self, e):
