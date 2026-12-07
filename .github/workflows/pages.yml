@@ -3,6 +3,9 @@
 #
 # One-time setup on github.com:
 #   Settings -> Pages -> Build and deployment -> Source: "GitHub Actions"
+#
+# Two jobs (build -> deploy), as GitHub recommends for deploy-pages: the artifact
+# is fully uploaded and finalised before the deploy job looks for it.
 name: Deploy to GitHub Pages
 
 on:
@@ -17,17 +20,14 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Build site/
@@ -37,9 +37,21 @@ jobs:
           pip install pillow
           rm -rf site
           python3 tools/make_site.py
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+          ls -la site
+      - uses: actions/configure-pages@v6
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v5
         with:
           path: site
-      - id: deployment
-        uses: actions/deploy-pages@v4
+          include-hidden-files: true   # keep site/.nojekyll
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
