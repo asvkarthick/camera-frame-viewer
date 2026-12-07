@@ -1,0 +1,14 @@
+{
+  "name": "Camera Frame Viewer",
+  "short_name": "FrameViewer",
+  "description": "View raw Bayer, RAW8/RAW10, YUV and RGB888 camera frames offline in your browser.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#14161a",
+  "theme_color": "#14161a",
+  "icons": [
+    {"src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}
+  ]
+}

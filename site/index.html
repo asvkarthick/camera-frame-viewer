@@ -1,0 +1,865 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="description" content="Open raw camera frames in your browser: Bayer, MIPI RAW8/RAW10, YUV (NV12, I420, YUYV, 444), RGB888. Demosaic, crop, downscale, test patterns. Nothing is uploaded.">
+<meta name="theme-color" content="#14161a">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<title>Camera Frame Viewer</title>
+<style>
+  :root {
+    --bg: #14161a; --panel: #1c1f25; --panel2: #23272f; --line: #313641;
+    --text: #e4e6ea; --mute: #8b93a1; --accent: #f2a541; --accent2: #5ab0ff; --err: #ff6b6b;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 13px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .app { display: grid; grid-template-columns: 320px 1fr; height: 100vh; }
+  aside { background: var(--panel); border-right: 1px solid var(--line); overflow-y: auto; padding: 12px; }
+  h1 { font-size: 15px; margin: 0 0 10px; letter-spacing: .3px; }
+  h1 span { color: var(--accent); }
+  section { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px;
+    padding: 10px; margin-bottom: 10px; }
+  section h2 { font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: var(--mute);
+    margin: 0 0 8px; font-weight: 600; }
+  label.row { display: grid; grid-template-columns: 112px 1fr; align-items: center; gap: 6px; margin: 5px 0; }
+  label.row > span { color: var(--mute); }
+  label.chk { display: flex; gap: 6px; align-items: center; margin: 5px 0; cursor: pointer; }
+  input, select, button { font: inherit; color: var(--text); }
+  input[type=number], input[type=text], select { width: 100%; background: #111318; border: 1px solid var(--line);
+    border-radius: 5px; padding: 5px 6px; color: var(--text); }
+  input[type=number] { font-family: var(--mono); }
+  button { background: #2c323c; border: 1px solid #3c4350; border-radius: 6px; padding: 6px 10px;
+    cursor: pointer; color: var(--text); }
+  button:hover { background: #363d49; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #1a1205; font-weight: 600; }
+  button.primary:hover { filter: brightness(1.08); }
+  button:disabled { opacity: .45; cursor: default; }
+  .btns { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .btns button { flex: 1; }
+  .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+  .grid4 label { font-size: 11px; color: var(--mute); }
+  .hint { color: var(--mute); font-size: 11.5px; margin-top: 6px; }
+  .hidden { display: none !important; }
+  #drop { border: 1.5px dashed #465063; border-radius: 8px; padding: 14px 8px; text-align: center;
+    color: var(--mute); cursor: pointer; }
+  #drop.over { border-color: var(--accent); color: var(--text); }
+  #fileInfo { font-family: var(--mono); font-size: 11.5px; margin-top: 6px; word-break: break-all; }
+  #guessList { font-family: var(--mono); font-size: 11.5px; margin-top: 6px; }
+  #guessList a { color: var(--accent2); cursor: pointer; display: inline-block; margin: 2px 8px 2px 0; }
+  main { display: grid; grid-template-rows: auto 1fr auto; min-width: 0; min-height: 0; }
+  .toolbar { display: flex; gap: 6px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line);
+    background: var(--panel); flex-wrap: wrap; }
+  .toolbar .seg button.on { background: var(--accent2); border-color: var(--accent2); color: #06121f; }
+  .toolbar .seg { display: flex; gap: 3px; }
+  .toolbar .spacer { flex: 1; }
+  #pix { font-family: var(--mono); font-size: 12px; color: var(--mute); }
+  #view { overflow: auto; position: relative; background:
+    repeating-conic-gradient(#1a1c20 0% 25%, #16181c 0% 50%) 50% / 24px 24px; }
+  #stage { position: relative; display: inline-block; margin: 16px; line-height: 0; }
+  #cv { image-rendering: pixelated; image-rendering: crisp-edges; box-shadow: 0 4px 24px #0008; cursor: crosshair; }
+  #sel { position: absolute; border: 1.5px dashed var(--accent); background: #f2a54122; pointer-events: none; }
+  #empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--mute); text-align: center; }
+  footer { padding: 6px 12px; border-top: 1px solid var(--line); background: var(--panel);
+    font-family: var(--mono); font-size: 12px; color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  footer .err { color: var(--err); }
+  footer .warn { color: var(--accent); }
+</style>
+</head>
+<body>
+<div class="app">
+<aside>
+  <h1>Camera <span>Frame Viewer</span></h1>
+
+  <section>
+    <h2>1 · Input file</h2>
+    <div id="drop">Drop a raw frame here<br>or click to choose</div>
+    <input type="file" id="file" class="hidden">
+    <div id="fileInfo"></div>
+  </section>
+
+  <section>
+    <h2>1b · Test pattern generator</h2>
+    <label class="row"><span>Pattern</span><select id="gPattern"></select></label>
+    <div class="hint" id="gDesc"></div>
+    <label class="row g-cell"><span>Cell size (px)</span><input type="number" id="gCell" value="32" min="1"></label>
+    <label class="row g-color"><span>Colour</span><input type="color" id="gColor" value="#ff8000" style="height:30px;padding:2px"></label>
+    <label class="row g-seed"><span>Seed</span><input type="number" id="gSeed" value="1" min="0"></label>
+    <div class="g-raw">
+      <label class="chk"><input type="checkbox" id="gLinear"> RAW: linear sensor-like data</label>
+      <label class="row"><span>RAW pedestal</span><input type="number" id="gBlack" value="0" min="0"></label>
+    </div>
+    <div class="btns"><button class="primary" id="genBtn">Generate</button><button id="genDl">Download generated</button></div>
+    <div class="hint">Generated in the image type &amp; size of section 2 (YUV uses the matrix/range of section 3). While a pattern is active, changing those settings regenerates it.</div>
+  </section>
+
+  <section>
+    <h2>2 · Image type &amp; size</h2>
+    <label class="row"><span>Image type</span>
+      <select id="fmt">
+        <optgroup label="Bayer (unpacked)">
+          <option value="BAYER_RGGB">Bayer RGGB</option>
+          <option value="BAYER_BGGR">Bayer BGGR</option>
+        </optgroup>
+        <optgroup label="Sensor RAW">
+          <option value="RAW8">RAW8</option>
+          <option value="RAW10" selected>RAW10</option>
+        </optgroup>
+        <optgroup label="YUV">
+          <option value="YUV420P">YUV420P (I420)</option>
+          <option value="NV12">NV12</option>
+          <option value="NV21">NV21</option>
+          <option value="YUYV">YUV422 packed YUYV</option>
+          <option value="UYVY">YUV422 packed UYVY</option>
+          <option value="YUV422P">YUV422 planar</option>
+          <option value="YUV444P">YUV444 planar</option>
+          <option value="YUV444">YUV444 packed</option>
+        </optgroup>
+        <optgroup label="RGB">
+          <option value="RGB888">RGB888</option>
+        </optgroup>
+      </select></label>
+    <label class="row"><span>Width (px)</span><input type="number" id="width" value="640" min="1"></label>
+    <label class="row"><span>Height (px)</span><input type="number" id="height" value="480" min="1"></label>
+    <label class="row opt-bayerbits"><span>Bit depth</span>
+      <select id="bits">
+        <option value="8">8-bit (1 byte/px)</option>
+        <option value="10">10-bit in 16-bit LE</option>
+        <option value="12">12-bit in 16-bit LE</option>
+        <option value="14">14-bit in 16-bit LE</option>
+        <option value="16">16-bit LE</option>
+      </select></label>
+    <label class="row opt-raw"><span>Sensor type</span>
+      <select id="sensor"><option value="bayer">Bayer</option><option value="mono">Monochrome</option></select></label>
+    <label class="row opt-rawcfa"><span>Bayer pattern</span>
+      <select id="cfa"><option>RGGB</option><option>BGGR</option><option>GRBG</option><option>GBRG</option></select></label>
+    <label class="row opt-raw10"><span>RAW10 packing</span>
+      <select id="packing"><option value="mipi">MIPI packed</option><option value="unpacked">Unpacked 16-bit</option></select></label>
+    <label class="row opt-rgb"><span>Byte order</span>
+      <select id="rgbOrder"><option>RGB</option><option>BGR</option></select></label>
+    <details>
+      <summary class="hint" style="cursor:pointer">Advanced: header, stride, frame #</summary>
+      <label class="row"><span>Header offset (B)</span><input type="number" id="offset" value="0" min="0"></label>
+      <label class="row opt-stride"><span>Line stride (B)</span><input type="number" id="stride" value="0" min="0" title="0 = tightly packed"></label>
+      <label class="row"><span>Frame index</span><input type="number" id="frame" value="0" min="0"></label>
+    </details>
+    <div class="btns"><button id="guessBtn">Guess resolution</button><button class="primary" id="loadBtn">Load &amp; render</button></div>
+    <div id="guessList"></div>
+  </section>
+
+  <section>
+    <h2>3 · Rendering → RGB888</h2>
+    <div class="opt-bayer">
+      <label class="chk"><input type="checkbox" id="demosaic" checked> Demosaic (bilinear)</label>
+      <label class="row" id="bayerViewRow"><span>Without demosaic</span>
+        <select id="bayerView"><option value="gray">Grayscale CFA</option><option value="cfa">Colour-coded CFA</option></select></label>
+      <label class="chk"><input type="checkbox" id="awb"> Auto white balance (gray world)</label>
+    </div>
+    <div class="opt-rawany">
+      <label class="row"><span>Black level</span><input type="number" id="black" value="0" min="0"></label>
+      <label class="chk"><input type="checkbox" id="gamma"> Gamma 1/2.2 (linear sensor data)</label>
+    </div>
+    <div class="opt-yuv">
+      <label class="row"><span>YUV matrix</span>
+        <select id="matrix"><option value="bt601">BT.601</option><option value="bt709">BT.709</option></select></label>
+      <label class="row"><span>YUV range</span>
+        <select id="range"><option value="limited">Limited (16-235)</option><option value="full">Full (0-255)</option></select></label>
+    </div>
+    <div class="hint opt-rgbonly">RGB888 input is shown as-is.</div>
+  </section>
+
+  <section>
+    <h2>4 · Crop &amp; downscale (same format)</h2>
+    <div class="grid4">
+      <div><label>x</label><input type="number" id="cx" value="0" min="0"></div>
+      <div><label>y</label><input type="number" id="cy" value="0" min="0"></div>
+      <div><label>w</label><input type="number" id="cw" value="0" min="0"></div>
+      <div><label>h</label><input type="number" id="ch" value="0" min="0"></div>
+    </div>
+    <label class="row" style="margin-top:8px"><span>Downscale</span>
+      <select id="down"><option value="1">1:1 (none)</option><option value="2">1/2</option><option value="3">1/3</option>
+        <option value="4">1/4</option><option value="8">1/8</option><option value="16">1/16</option></select></label>
+    <div class="btns"><button class="primary" id="applyBtn">Apply</button><button id="resetBtn">Reset</button></div>
+    <div class="hint" id="procInfo">Drag on the image to select a crop region. Offsets and sizes snap to what the format needs (e.g. even for Bayer / 4:2:0, multiple of 4 for MIPI RAW10 width).</div>
+  </section>
+
+  <section>
+    <h2>5 · Download</h2>
+    <div class="btns" style="flex-direction:column">
+      <button id="dlPng">Rendered image (PNG, RGB888)</button>
+      <button id="dlRgb">Rendered image (raw .rgb888 bytes)</button>
+      <button id="dlRaw">Processed frame (input format)</button>
+    </div>
+  </section>
+</aside>
+
+<main>
+  <div class="toolbar">
+    <div class="seg" id="zoomSeg">
+      <button data-z="fit" class="on">Fit</button><button data-z="0.5">50%</button><button data-z="1">100%</button>
+      <button data-z="2">200%</button><button data-z="4">400%</button><button data-z="8">800%</button>
+    </div>
+    <div class="spacer"></div>
+    <div id="pix">—</div>
+  </div>
+  <div id="view">
+    <div id="empty">Load a frame file, choose its image type and resolution,<br>then press <b>Load &amp; render</b> — or create a frame with the <b>Test pattern generator</b>.</div>
+    <div id="stage" class="hidden"><canvas id="cv"></canvas><div id="sel" class="hidden"></div></div>
+  </div>
+  <footer id="status">Ready.</footer>
+</main>
+</div>
+
+<script>
+// ============================================================================
+// CORE-BEGIN  (pure functions: decode / encode / render / crop / downscale)
+// The same algorithms are implemented in python/framecore.py.
+// ============================================================================
+const FORMATS = {
+  BAYER_RGGB: 'raw', BAYER_BGGR: 'raw', RAW8: 'raw', RAW10: 'raw',
+  YUV420P: 'yuv', NV12: 'yuv', NV21: 'yuv', YUYV: 'yuv', UYVY: 'yuv', YUV422P: 'yuv',
+  YUV444P: 'yuv', YUV444: 'yuv', RGB888: 'rgb'
+};
+const CHROMA = { YUV420P: [2, 2], NV12: [2, 2], NV21: [2, 2], YUYV: [2, 1], UYVY: [2, 1],
+  YUV422P: [2, 1], YUV444P: [1, 1], YUV444: [1, 1] };
+const COMMON_RES = [[160,120],[176,144],[320,240],[352,288],[640,360],[640,480],[720,480],[720,576],
+  [800,600],[1024,768],[1280,720],[1280,800],[1280,960],[1280,1024],[1600,1200],[1920,1080],[1920,1200],
+  [2048,1536],[2560,1440],[2592,1944],[3264,2448],[3840,2160],[4000,3000],[4032,3024],[4096,2160],
+  [4208,3120],[4656,3496]];
+const YUV_MATRICES = { bt601: [1.402, 0.344136, 0.714136, 1.772], bt709: [1.5748, 0.187324, 0.468124, 1.8556] };
+const ceilDiv = (a, b) => Math.floor((a + b - 1) / b);
+
+function makeSpec(o) {
+  const s = Object.assign({ fmt: 'RAW10', width: 640, height: 480, bits: 8, sensor: 'bayer', cfa: 'RGGB',
+    packing: 'mipi', rgbOrder: 'RGB', stride: 0, offset: 0, frame: 0 }, o);
+  if (!FORMATS[s.fmt]) throw new Error('Unknown format ' + s.fmt);
+  if (!(s.width > 0 && s.height > 0)) throw new Error('Width and height must be positive');
+  if ((s.fmt === 'YUYV' || s.fmt === 'UYVY') && s.width % 2) throw new Error('Packed YUV422 needs an even width');
+  const lb = lineBytes(s);
+  if (s.stride && lb !== null && s.stride < lb) throw new Error(`Stride ${s.stride} is smaller than one line (${lb} bytes)`);
+  return s;
+}
+const specKind = s => FORMATS[s.fmt];
+function cfaPattern(s) {
+  if (s.fmt === 'BAYER_RGGB') return 'RGGB';
+  if (s.fmt === 'BAYER_BGGR') return 'BGGR';
+  if ((s.fmt === 'RAW8' || s.fmt === 'RAW10') && s.sensor === 'bayer') return s.cfa;
+  return null;
+}
+function bitDepth(s) {
+  if (s.fmt === 'RAW8') return 8;
+  if (s.fmt === 'RAW10') return 10;
+  return specKind(s) === 'raw' ? s.bits : 8;
+}
+const isMipi10 = s => s.fmt === 'RAW10' && s.packing === 'mipi';
+function lineBytes(s) {
+  const w = s.width;
+  switch (s.fmt) {
+    case 'BAYER_RGGB': case 'BAYER_BGGR': return s.bits <= 8 ? w : 2 * w;
+    case 'RAW8': return w;
+    case 'RAW10': return isMipi10(s) ? ceilDiv(w, 4) * 5 : 2 * w;
+    case 'RGB888': case 'YUV444': return 3 * w;
+    case 'YUYV': case 'UYVY': return 2 * w;
+    default: return null;
+  }
+}
+function frameSize(s) {
+  const lb = lineBytes(s);
+  if (lb !== null) return (s.stride || lb) * s.height;
+  const [sx, sy] = CHROMA[s.fmt];
+  return s.width * s.height + 2 * ceilDiv(s.width, sx) * ceilDiv(s.height, sy);
+}
+function alignment(s) {
+  const k = specKind(s);
+  if (k === 'raw') { const a = cfaPattern(s) ? 2 : 1; return [a, a, isMipi10(s) ? 4 : a, a]; }
+  if (k === 'yuv') { const [sx, sy] = CHROMA[s.fmt]; return [sx, sy, sx, sy]; }
+  return [1, 1, 1, 1];
+}
+const withSize = (s, w, h) => Object.assign({}, s, { width: w, height: h, stride: 0, offset: 0, frame: 0 });
+
+function guessResolutions(fileSize, s) {
+  const out = [];
+  for (const [w, h] of COMMON_RES) {
+    let t; try { t = makeSpec(Object.assign({}, s, { width: w, height: h, stride: 0 })); } catch (e) { continue; }
+    const fs = frameSize(t), avail = fileSize - s.offset;
+    if (avail >= fs && avail % fs === 0) out.push([w, h, avail / fs]);
+  }
+  return out;
+}
+
+function decode(buf, s) {
+  const need = frameSize(s), start = s.offset + s.frame * need;
+  if (buf.length < start + need)
+    throw new Error(`File too small: frame ${s.frame} of ${s.fmt} ${s.width}x${s.height} needs bytes ${start}..${start + need}, file has ${buf.length}`);
+  const w = s.width, h = s.height, lb = lineBytes(s), st = s.stride || lb, kind = specKind(s);
+  if (kind === 'raw') {
+    const bd = bitDepth(s), mask = (1 << bd) - 1, raw = new Uint16Array(w * h), mipi = isMipi10(s);
+    for (let r = 0; r < h; r++) {
+      const o = start + r * st, ro = r * w;
+      if (mipi) {
+        for (let c = 0; c < w; c++) { const g = o + (c >> 2) * 5, i = c & 3;
+          raw[ro + c] = (buf[g + i] << 2) | ((buf[g + 4] >> (2 * i)) & 3); }
+      } else if (lb === w) {
+        for (let c = 0; c < w; c++) raw[ro + c] = buf[o + c];
+      } else {
+        for (let c = 0; c < w; c++) raw[ro + c] = (buf[o + 2 * c] | (buf[o + 2 * c + 1] << 8)) & mask;
+      }
+    }
+    return { kind, width: w, height: h, raw, bits: bd, cfa: cfaPattern(s) };
+  }
+  if (kind === 'rgb') {
+    const rgb = new Uint8Array(w * h * 3), bgr = s.rgbOrder === 'BGR';
+    for (let r = 0; r < h; r++) {
+      const o = start + r * st;
+      for (let c = 0; c < w; c++) { const i = (r * w + c) * 3, p = o + 3 * c;
+        if (bgr) { rgb[i] = buf[p + 2]; rgb[i + 1] = buf[p + 1]; rgb[i + 2] = buf[p]; }
+        else { rgb[i] = buf[p]; rgb[i + 1] = buf[p + 1]; rgb[i + 2] = buf[p + 2]; } }
+    }
+    return { kind, width: w, height: h, rgb };
+  }
+  const [sx, sy] = CHROMA[s.fmt], cw = ceilDiv(w, sx), ch = ceilDiv(h, sy);
+  const y = new Uint8Array(w * h), u = new Uint8Array(cw * ch), v = new Uint8Array(cw * ch);
+  const f = s.fmt;
+  if (f === 'YUYV' || f === 'UYVY') {
+    const uy = f === 'UYVY';
+    for (let r = 0; r < h; r++) { const o = start + r * st;
+      for (let c = 0; c < w; c++) y[r * w + c] = buf[o + 2 * c + (uy ? 1 : 0)];
+      for (let k = 0; k < cw; k++) { u[r * cw + k] = buf[o + 4 * k + (uy ? 0 : 1)]; v[r * cw + k] = buf[o + 4 * k + (uy ? 2 : 3)]; } }
+  } else if (f === 'YUV444') {
+    for (let r = 0; r < h; r++) { const o = start + r * st;
+      for (let c = 0; c < w; c++) { const i = r * w + c, p = o + 3 * c; y[i] = buf[p]; u[i] = buf[p + 1]; v[i] = buf[p + 2]; } }
+  } else {
+    y.set(buf.subarray(start, start + w * h));
+    const p = start + w * h, n = cw * ch;
+    if (f === 'NV12' || f === 'NV21') {
+      const nv21 = f === 'NV21';
+      for (let i = 0; i < n; i++) { const a = buf[p + 2 * i], b = buf[p + 2 * i + 1];
+        if (nv21) { v[i] = a; u[i] = b; } else { u[i] = a; v[i] = b; } }
+    } else { u.set(buf.subarray(p, p + n)); v.set(buf.subarray(p + n, p + 2 * n)); }
+  }
+  return { kind, width: w, height: h, y, u, v, cw, ch, sx, sy };
+}
+
+function encode(fr, s) {
+  const w = fr.width, h = fr.height, f = s.fmt;
+  if (fr.kind === 'raw') {
+    const d = fr.raw;
+    if (isMipi10(s)) {
+      const gpr = ceilDiv(w, 4), out = new Uint8Array(gpr * 5 * h);
+      for (let r = 0; r < h; r++) for (let g = 0; g < gpr; g++) {
+        const o = (r * gpr + g) * 5; let lo = 0;
+        for (let i = 0; i < 4; i++) { const c = g * 4 + i, val = c < w ? d[r * w + c] : 0;
+          out[o + i] = val >> 2; lo |= (val & 3) << (2 * i); }
+        out[o + 4] = lo;
+      }
+      return out;
+    }
+    if (bitDepth(s) <= 8) return Uint8Array.from(d);
+    const out = new Uint8Array(w * h * 2);
+    for (let i = 0; i < w * h; i++) { out[2 * i] = d[i] & 255; out[2 * i + 1] = d[i] >> 8; }
+    return out;
+  }
+  if (fr.kind === 'rgb') {
+    if (s.rgbOrder !== 'BGR') return fr.rgb.slice();
+    const out = new Uint8Array(fr.rgb.length);
+    for (let i = 0; i < out.length; i += 3) { out[i] = fr.rgb[i + 2]; out[i + 1] = fr.rgb[i + 1]; out[i + 2] = fr.rgb[i]; }
+    return out;
+  }
+  const { y, u, v, cw, ch } = fr;
+  if (f === 'YUYV' || f === 'UYVY') {
+    const out = new Uint8Array(w * h * 2), uy = f === 'UYVY';
+    for (let r = 0; r < h; r++) for (let k = 0; k < cw; k++) {
+      const o = r * w * 2 + 4 * k, y0 = y[r * w + 2 * k], y1 = y[r * w + 2 * k + 1], U = u[r * cw + k], V = v[r * cw + k];
+      if (uy) { out[o] = U; out[o + 1] = y0; out[o + 2] = V; out[o + 3] = y1; }
+      else { out[o] = y0; out[o + 1] = U; out[o + 2] = y1; out[o + 3] = V; }
+    }
+    return out;
+  }
+  if (f === 'YUV444') {
+    const out = new Uint8Array(w * h * 3);
+    for (let i = 0; i < w * h; i++) { out[3 * i] = y[i]; out[3 * i + 1] = u[i]; out[3 * i + 2] = v[i]; }
+    return out;
+  }
+  const n = cw * ch, out = new Uint8Array(w * h + 2 * n);
+  out.set(y, 0);
+  if (f === 'NV12' || f === 'NV21') {
+    const a = f === 'NV12' ? u : v, b = f === 'NV12' ? v : u;
+    for (let i = 0; i < n; i++) { out[w * h + 2 * i] = a[i]; out[w * h + 2 * i + 1] = b[i]; }
+  } else { out.set(u, w * h); out.set(v, w * h + n); }
+  return out;
+}
+
+const toU8 = x => (x = Math.floor(x + 0.5)) < 0 ? 0 : x > 255 ? 255 : x;
+const cfaIdx = cfa => [...cfa].map(c => 'RGB'.indexOf(c));   // index by ((row&1)<<1)|(col&1)
+
+function demosaicBilinear(f, w, h, cfa) {
+  // Each missing colour = mean of the same-colour pixels in the 3x3 neighbourhood.
+  const idx = cfaIdx(cfa), out = new Float64Array(w * h * 3);
+  for (let r = 0; r < h; r++) for (let c = 0; c < w; c++) {
+    let s0 = 0, s1 = 0, s2 = 0, n0 = 0, n1 = 0, n2 = 0;
+    for (let rr = r - 1; rr <= r + 1; rr++) { if (rr < 0 || rr >= h) continue;
+      const rb = (rr & 1) << 1, ro = rr * w;
+      for (let cc = c - 1; cc <= c + 1; cc++) { if (cc < 0 || cc >= w) continue;
+        const k = idx[rb | (cc & 1)], val = f[ro + cc];
+        if (k === 0) { s0 += val; n0++; } else if (k === 1) { s1 += val; n1++; } else { s2 += val; n2++; } } }
+    const i = r * w + c, own = idx[((r & 1) << 1) | (c & 1)], o = 3 * i;
+    out[o] = own === 0 ? f[i] : s0 / n0; out[o + 1] = own === 1 ? f[i] : s1 / n1; out[o + 2] = own === 2 ? f[i] : s2 / n2;
+  }
+  return out;
+}
+
+// Returns Uint8Array RGB888 (w*h*3)
+function render(fr, o) {
+  o = Object.assign({ demosaic: true, bayerView: 'gray', blackLevel: 0, awb: false, gamma: false, matrix: 'bt601', range: 'limited' }, o);
+  const w = fr.width, h = fr.height, N = w * h;
+  if (fr.kind === 'rgb') return fr.rgb.slice();
+  const out = new Uint8Array(N * 3);
+  if (fr.kind === 'yuv') {
+    const [rv, gu, gv, bu] = YUV_MATRICES[o.matrix], lim = o.range === 'limited';
+    const ys = lim ? 255 / 219 : 1, cs = lim ? 255 / 224 : 1, yo = lim ? 16 : 0;
+    for (let r = 0; r < h; r++) { const cr = Math.floor(r / fr.sy) * fr.cw;
+      for (let c = 0; c < w; c++) { const i = r * w + c, ci = cr + Math.floor(c / fr.sx);
+        const Y = (fr.y[i] - yo) * ys, U = (fr.u[ci] - 128) * cs, V = (fr.v[ci] - 128) * cs;
+        out[3 * i] = toU8(Y + rv * V); out[3 * i + 1] = toU8(Y - gu * U - gv * V); out[3 * i + 2] = toU8(Y + bu * U); } }
+    return out;
+  }
+  const maxv = (1 << fr.bits) - 1, bl = Math.max(0, Math.min(o.blackLevel | 0, maxv - 1)), sc = 1 / (maxv - bl);
+  const f = new Float64Array(N);
+  for (let i = 0; i < N; i++) { const x = (fr.raw[i] - bl) * sc; f[i] = x < 0 ? 0 : x > 1 ? 1 : x; }
+  let rgb;
+  if (!fr.cfa) { rgb = new Float64Array(N * 3); for (let i = 0; i < N; i++) rgb[3 * i] = rgb[3 * i + 1] = rgb[3 * i + 2] = f[i]; }
+  else if (o.demosaic) {
+    rgb = demosaicBilinear(f, w, h, fr.cfa);
+    if (o.awb) {
+      const m = [0, 0, 0]; for (let i = 0; i < N * 3; i++) m[i % 3] += rgb[i];
+      const g = m.map(x => (m[1] / N) / Math.max(x / N, 1e-9));
+      for (let i = 0; i < N * 3; i++) { const x = rgb[i] * g[i % 3]; rgb[i] = x > 1 ? 1 : x; }
+    }
+  } else {
+    rgb = new Float64Array(N * 3); const idx = cfaIdx(fr.cfa), color = o.bayerView === 'cfa';
+    for (let r = 0; r < h; r++) for (let c = 0; c < w; c++) { const i = r * w + c;
+      if (color) rgb[3 * i + idx[((r & 1) << 1) | (c & 1)]] = f[i];
+      else rgb[3 * i] = rgb[3 * i + 1] = rgb[3 * i + 2] = f[i]; }
+  }
+  if (o.gamma) for (let i = 0; i < N * 3; i++) out[i] = toU8(Math.pow(rgb[i], 1 / 2.2) * 255);
+  else for (let i = 0; i < N * 3; i++) out[i] = toU8(rgb[i] * 255);
+  return out;
+}
+
+function alignCrop(s, W, H, x, y, w, h) {
+  const [ax, ay, aw, ah] = alignment(s);
+  x = Math.max(0, Math.min(x | 0, W - 1)); y = Math.max(0, Math.min(y | 0, H - 1));
+  x -= x % ax; y -= y % ay;
+  w = Math.min(w | 0, W - x); h = Math.min(h | 0, H - y);
+  w -= w % aw; h -= h % ah;
+  if (w <= 0 || h <= 0) throw new Error(`Crop region is empty after alignment (format needs x%${ax}, y%${ay}, w%${aw}, h%${ah} == 0)`);
+  return [x, y, w, h];
+}
+function cropPlane(src, sw, x, y, w, h, ch = 1) {
+  const out = new src.constructor(w * h * ch);
+  for (let r = 0; r < h; r++) out.set(src.subarray(((y + r) * sw + x) * ch, ((y + r) * sw + x + w) * ch), r * w * ch);
+  return out;
+}
+function crop(fr, s, x, y, w, h) {
+  [x, y, w, h] = alignCrop(s, fr.width, fr.height, x, y, w, h);
+  const used = [x, y, w, h];
+  if (fr.kind === 'raw') return [Object.assign({}, fr, { width: w, height: h, raw: cropPlane(fr.raw, fr.width, x, y, w, h) }), used];
+  if (fr.kind === 'rgb') return [Object.assign({}, fr, { width: w, height: h, rgb: cropPlane(fr.rgb, fr.width, x, y, w, h, 3) }), used];
+  const { sx, sy } = fr, cx = x / sx, cy = y / sy, cw = w / sx, ch = h / sy;
+  return [Object.assign({}, fr, { width: w, height: h, cw, ch, y: cropPlane(fr.y, fr.width, x, y, w, h),
+    u: cropPlane(fr.u, fr.cw, cx, cy, cw, ch), v: cropPlane(fr.v, fr.cw, cx, cy, cw, ch) }), used];
+}
+// Box-filter: average n x n blocks. Source plane (sw wide, `step` element spacing via stride helpers).
+function boxPlane(get, n, oh, ow, ctor) {
+  const out = new ctor(oh * ow);
+  for (let r = 0; r < oh; r++) for (let c = 0; c < ow; c++) {
+    let s = 0; for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) s += get(r * n + i, c * n + j);
+    out[r * ow + c] = Math.floor(s / (n * n) + 0.5);
+  }
+  return out;
+}
+function downscale(fr, s, n) {
+  n = n | 0; if (n <= 1) return fr;
+  const W = fr.width, H = fr.height, tooBig = () => { throw new Error('Downscale factor too large for this image'); };
+  if (fr.kind === 'raw') {
+    if (fr.cfa) {
+      let hw = Math.floor(Math.floor(W / 2) / n); const hh = Math.floor(Math.floor(H / 2) / n);
+      if (isMipi10(s)) hw -= hw % 2;
+      if (hw <= 0 || hh <= 0) tooBig();
+      const ow = 2 * hw, oh = 2 * hh, out = new Uint16Array(ow * oh);
+      for (let i = 0; i < 2; i++) for (let j = 0; j < 2; j++) {
+        const p = boxPlane((r, c) => fr.raw[(2 * r + i) * W + 2 * c + j], n, hh, hw, Uint16Array);
+        for (let r = 0; r < hh; r++) for (let c = 0; c < hw; c++) out[(2 * r + i) * ow + 2 * c + j] = p[r * hw + c];
+      }
+      return Object.assign({}, fr, { width: ow, height: oh, raw: out });
+    }
+    const [, , aw, ah] = alignment(s);
+    let ow = Math.floor(W / n), oh = Math.floor(H / n); ow -= ow % aw; oh -= oh % ah;
+    if (ow <= 0 || oh <= 0) tooBig();
+    return Object.assign({}, fr, { width: ow, height: oh, raw: boxPlane((r, c) => fr.raw[r * W + c], n, oh, ow, Uint16Array) });
+  }
+  if (fr.kind === 'rgb') {
+    const ow = Math.floor(W / n), oh = Math.floor(H / n); if (ow <= 0 || oh <= 0) tooBig();
+    const out = new Uint8Array(ow * oh * 3);
+    for (let k = 0; k < 3; k++) { const p = boxPlane((r, c) => fr.rgb[(r * W + c) * 3 + k], n, oh, ow, Uint8Array);
+      for (let i = 0; i < ow * oh; i++) out[i * 3 + k] = p[i]; }
+    return Object.assign({}, fr, { width: ow, height: oh, rgb: out });
+  }
+  const { sx, sy } = fr; let ow = Math.floor(W / n), oh = Math.floor(H / n); ow -= ow % sx; oh -= oh % sy;
+  if (ow <= 0 || oh <= 0) tooBig();
+  const cw = ow / sx, ch = oh / sy;
+  return Object.assign({}, fr, { width: ow, height: oh, cw, ch,
+    y: boxPlane((r, c) => fr.y[r * W + c], n, oh, ow, Uint8Array),
+    u: boxPlane((r, c) => fr.u[r * fr.cw + c], n, ch, cw, Uint8Array),
+    v: boxPlane((r, c) => fr.v[r * fr.cw + c], n, ch, cw, Uint8Array) });
+}
+function pixelInfo(fr, x, y) {
+  if (fr.kind === 'raw') { const v = fr.raw[y * fr.width + x]; return fr.cfa ? `${fr.cfa[(y % 2) * 2 + (x % 2)]}=${v}` : `V=${v}`; }
+  if (fr.kind === 'yuv') { const ci = Math.floor(y / fr.sy) * fr.cw + Math.floor(x / fr.sx);
+    return `Y=${fr.y[y * fr.width + x]} U=${fr.u[ci]} V=${fr.v[ci]}`; }
+  const i = (y * fr.width + x) * 3; return `R=${fr.rgb[i]} G=${fr.rgb[i + 1]} B=${fr.rgb[i + 2]}`;
+}
+const outputExt = s => ({ BAYER_RGGB: 'raw', BAYER_BGGR: 'raw', RAW8: 'raw8', RAW10: 'raw10', RGB888: 'rgb888' }[s.fmt] || s.fmt.toLowerCase());
+
+// ---------------------------------------------------------------------------
+// Test pattern generator (mirrors pattern_rgb / frame_from_rgb / generate in framecore.py)
+// ---------------------------------------------------------------------------
+const PATTERNS = {
+  colorbars: '8 vertical 75% colour bars: white, yellow, cyan, green, magenta, red, blue, black',
+  ramp_h: 'Horizontal gray ramp, black (left) to white (right)',
+  ramp_v: 'Vertical gray ramp, black (top) to white (bottom)',
+  rgb_ramp: 'Three horizontal bands with R, G and B ramps',
+  checker: 'Black/white checkerboard, square size = cell',
+  grid: 'White grid every `cell` pixels on black, red centre cross-hair',
+  zoneplate: 'Circular zone plate, frequency rises to Nyquist at the edge (aliasing / demosaic test)',
+  colorchecker: '24-patch colour checker (approximate sRGB values of the classic chart)',
+  solid: 'Single flat colour',
+  noise: 'Uniform random RGB noise (deterministic for a given seed)',
+  composite: 'Colour bars + hue ramp + gray ramp + fine checker + orange disc'
+};
+const BARS = [[1,1,1],[1,1,0],[0,1,1],[0,1,0],[1,0,1],[1,0,0],[0,0,1],[0,0,0]];
+const COLORCHECKER = [[115,82,68],[194,150,130],[98,122,157],[87,108,67],[133,128,177],[103,189,170],
+  [214,126,44],[80,91,166],[193,90,99],[94,60,108],[157,188,64],[224,163,46],
+  [56,61,150],[70,148,73],[175,54,60],[231,199,31],[187,86,149],[8,133,161],
+  [243,243,242],[200,200,200],[160,160,160],[122,122,121],[85,85,85],[52,52,52]].map(c => c.map(v => v / 255));
+const YUV_KRB = { bt601: [0.299, 0.114], bt709: [0.2126, 0.0722] };
+
+function hash01(x, y, s) {
+  let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(s, 2246822519 | 0)) >>> 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
+  h = (h ^ (h >>> 16)) >>> 0;
+  return h / 4294967296;
+}
+
+// Float64Array w*h*3, RGB 0..1
+function patternRGB(name, w, h, o) {
+  o = Object.assign({ cell: 32, color: [255, 255, 255], seed: 1 }, o);
+  if (!PATTERNS[name]) throw new Error('Unknown pattern ' + name);
+  const cell = Math.max(1, o.cell | 0), out = new Float64Array(w * h * 3);
+  const put = (i, r, g, b) => { out[3 * i] = r; out[3 * i + 1] = g; out[3 * i + 2] = b; };
+  const cx = (w - 1) / 2, cy = (h - 1) / 2, R = Math.max(w, h) / 2;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x;
+    switch (name) {
+      case 'colorbars': { const b = BARS[Math.min(Math.floor(x * 8 / w), 7)]; put(i, b[0] * 0.75, b[1] * 0.75, b[2] * 0.75); break; }
+      case 'ramp_h': { const v = x / Math.max(w - 1, 1); put(i, v, v, v); break; }
+      case 'ramp_v': { const v = y / Math.max(h - 1, 1); put(i, v, v, v); break; }
+      case 'rgb_ramp': { const band = Math.min(Math.floor(y * 3 / h), 2), v = x / Math.max(w - 1, 1);
+        out[3 * i + band] = v; break; }
+      case 'checker': { const v = (Math.floor(x / cell) + Math.floor(y / cell)) % 2 === 0 ? 1 : 0; put(i, v, v, v); break; }
+      case 'grid': {
+        if (x === (w >> 1) || y === (h >> 1)) put(i, 1, 0, 0);
+        else if (x % cell === 0 || y % cell === 0 || x === w - 1 || y === h - 1) put(i, 1, 1, 1);
+        break; }
+      case 'zoneplate': { const r2 = (x - cx) * (x - cx) + (y - cy) * (y - cy), v = 0.5 + 0.5 * Math.cos(Math.PI * r2 / (2 * R));
+        put(i, v, v, v); break; }
+      case 'colorchecker': {
+        const col = Math.floor(x * 6 / w), row = Math.floor(y * 4 / h);
+        const fx = (x * 6 - col * w) / w, fy = (y * 4 - row * h) / h;
+        if (fx >= 0.08 && fx < 0.92 && fy >= 0.08 && fy < 0.92) { const c = COLORCHECKER[row * 6 + col]; put(i, c[0], c[1], c[2]); }
+        else put(i, 0.1, 0.1, 0.1);
+        break; }
+      case 'solid': put(i, o.color[0] / 255, o.color[1] / 255, o.color[2] / 255); break;
+      case 'noise': put(i, hash01(x, y, o.seed * 3), hash01(x, y, o.seed * 3 + 1), hash01(x, y, o.seed * 3 + 2)); break;
+      case 'composite': {
+        if (y < h * 0.45) { const b = BARS[Math.min(Math.floor(x * 8 / w), 7)]; put(i, b[0] * 0.85, b[1] * 0.85, b[2] * 0.85); }
+        else if (y < h * 0.65) put(i, x / w, 1 - x / w, (x / w) ** 2);
+        else put(i, x / w, x / w, x / w);
+        if ((x - w * 0.75) ** 2 + (y - h * 0.82) ** 2 < (h * 0.12) ** 2) put(i, 0.95, 0.55, 0.15);
+        if (y >= h * 0.65 && x < w * 0.25 && (Math.floor(x / 2) + Math.floor(y / 2)) % 2 === 0) put(i, 1, 1, 1);
+        break; }
+    }
+  }
+  return out;
+}
+
+function frameFromRGB(img, w, h, s, o) {
+  o = Object.assign({ linear: false, black: 0, matrix: 'bt601', range: 'limited' }, o);
+  const kind = specKind(s), N = w * h;
+  if (kind === 'rgb') { const rgb = new Uint8Array(N * 3); for (let i = 0; i < N * 3; i++) rgb[i] = toU8(img[i] * 255);
+    return { kind, width: w, height: h, rgb }; }
+  if (kind === 'raw') {
+    const bits = bitDepth(s), maxv = (1 << bits) - 1, bl = Math.max(0, Math.min(o.black | 0, maxv - 1));
+    const cfa = cfaPattern(s), idx = cfa ? cfaIdx(cfa) : null, raw = new Uint16Array(N);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      let v = cfa ? img[3 * i + idx[((y & 1) << 1) | (x & 1)]] : img[3 * i] * 0.299 + img[3 * i + 1] * 0.587 + img[3 * i + 2] * 0.114;
+      if (o.linear) v = Math.pow(v, 2.2);
+      const q = Math.floor(bl + v * (maxv - bl) + 0.5); raw[i] = q < 0 ? 0 : q > maxv ? maxv : q;
+    }
+    return { kind, width: w, height: h, raw, bits, cfa };
+  }
+  const [kr, kb] = YUV_KRB[o.matrix], kg = 1 - kr - kb, lim = o.range === 'limited';
+  const Y8 = new Float64Array(N), U8 = new Float64Array(N), V8 = new Float64Array(N);
+  for (let i = 0; i < N; i++) {
+    const R = img[3 * i], G = img[3 * i + 1], B = img[3 * i + 2];
+    const Y = kr * R + kg * G + kb * B, U = (B - Y) / (2 * (1 - kb)), V = (R - Y) / (2 * (1 - kr));
+    if (lim) { Y8[i] = 16 + 219 * Y; U8[i] = 128 + 224 * U; V8[i] = 128 + 224 * V; }
+    else { Y8[i] = 255 * Y; U8[i] = 128 + 255 * U; V8[i] = 128 + 255 * V; }
+  }
+  const [sx, sy] = CHROMA[s.fmt], cw = ceilDiv(w, sx), ch = ceilDiv(h, sy);
+  const y8 = new Uint8Array(N); for (let i = 0; i < N; i++) y8[i] = toU8(Y8[i]);
+  const sub = P => { const out = new Uint8Array(cw * ch);
+    for (let r = 0; r < ch; r++) for (let c = 0; c < cw; c++) { let acc = 0;
+      for (let i = 0; i < sy; i++) for (let j = 0; j < sx; j++)   // edge pixels replicated
+        acc += P[Math.min(r * sy + i, h - 1) * w + Math.min(c * sx + j, w - 1)];
+      out[r * cw + c] = toU8(acc / (sx * sy)); }
+    return out; };
+  return { kind, width: w, height: h, y: y8, u: sub(U8), v: sub(V8), cw, ch, sx, sy };
+}
+
+// Returns { frame, bytes, spec } in the (tightly packed) format of s
+function generatePattern(name, s, o) {
+  const tight = withSize(s, s.width, s.height);
+  const fr = frameFromRGB(patternRGB(name, s.width, s.height, o), s.width, s.height, tight, o);
+  return { frame: fr, bytes: encode(fr, tight), spec: tight };
+}
+// CORE-END
+// ============================================================================
+
+// ----------------------------------------------------------------------------
+// UI
+// ----------------------------------------------------------------------------
+const $ = id => document.getElementById(id);
+const st = { gen: null, buf: null, name: 'frame', spec: null, original: null, current: null, rgb: null, zoom: 'fit' };
+const cv = $('cv'), ctx = cv.getContext('2d');
+
+function status(msg, cls) { $('status').innerHTML = cls ? `<span class="${cls}">${msg}</span>` : msg; }
+function num(id) { return parseInt($(id).value, 10) || 0; }
+
+function readSpec() {
+  return makeSpec({ fmt: $('fmt').value, width: num('width'), height: num('height'), bits: num('bits'),
+    sensor: $('sensor').value, cfa: $('cfa').value, packing: $('packing').value, rgbOrder: $('rgbOrder').value,
+    stride: num('stride'), offset: num('offset'), frame: num('frame') });
+}
+function renderOpts() {
+  return { demosaic: $('demosaic').checked, bayerView: $('bayerView').value, blackLevel: num('black'),
+    awb: $('awb').checked, gamma: $('gamma').checked, matrix: $('matrix').value, range: $('range').value };
+}
+
+function updateVisibility() {
+  const f = $('fmt').value, kind = FORMATS[f], isRawFmt = f === 'RAW8' || f === 'RAW10';
+  const bayer = f.startsWith('BAYER') || (isRawFmt && $('sensor').value === 'bayer');
+  const show = (sel, on) => document.querySelectorAll(sel).forEach(e => e.classList.toggle('hidden', !on));
+  show('.opt-bayerbits', f.startsWith('BAYER'));
+  show('.opt-raw', isRawFmt);
+  show('.opt-rawcfa', isRawFmt && $('sensor').value === 'bayer');
+  show('.opt-raw10', f === 'RAW10');
+  show('.opt-rgb', f === 'RGB888');
+  show('.opt-stride', lineBytes({ fmt: f, width: 1, bits: 8, packing: $('packing').value }) !== null);
+  show('.opt-bayer', bayer);
+  show('#bayerViewRow', bayer && !$('demosaic').checked);
+  show('.opt-rawany', kind === 'raw');
+  show('.opt-yuv', kind === 'yuv');
+  show('.opt-rgbonly', kind === 'rgb');
+}
+
+function loadFile(file) {
+  const rd = new FileReader();
+  rd.onload = () => {
+    st.gen = null;
+    st.buf = new Uint8Array(rd.result); st.name = file.name.replace(/\.[^.]*$/, '');
+    $('fileInfo').textContent = `${file.name} — ${st.buf.length.toLocaleString()} bytes`;
+    autoDetectFromName(file.name);
+    load();
+  };
+  rd.readAsArrayBuffer(file);
+}
+// Pick up "WIDTHxHEIGHT" from the file name if present
+function autoDetectFromName(name) {
+  const m = name.match(/(\d{2,5})[x_X](\d{2,5})/);
+  if (m) { $('width').value = m[1]; $('height').value = m[2]; }
+}
+
+function genOpts() {
+  const hex = $('gColor').value;
+  return { cell: num('gCell'), seed: num('gSeed'), linear: $('gLinear').checked, black: num('gBlack'),
+    color: [1, 3, 5].map(k => parseInt(hex.substr(k, 2), 16)), matrix: $('matrix').value, range: $('range').value };
+}
+function load() {
+  if (!st.buf && !st.gen) { status('Choose a file or generate a test pattern first.', 'warn'); return; }
+  try {
+    st.spec = readSpec();
+    if (st.gen) {                       // regenerate with current type / size / options
+      const g = generatePattern(st.gen, st.spec, genOpts());
+      st.buf = g.bytes; st.spec = g.spec;
+      st.name = `pattern_${st.gen}_${st.spec.width}x${st.spec.height}`;
+      $('fileInfo').textContent = `[generated] ${st.name}.${outputExt(st.spec)} — ${st.buf.length.toLocaleString()} bytes`;
+    }
+    st.original = decode(st.buf, st.spec);
+  } catch (e) { status('Error: ' + e.message, 'err'); return; }
+  st.current = st.original;
+  $('cx').value = 0; $('cy').value = 0; $('cw').value = st.original.width; $('ch').value = st.original.height;
+  $('down').value = '1';
+  $('procInfo').textContent = 'Drag on the image to select a crop region.';
+  doRender();
+}
+
+function doRender() {
+  if (!st.current) return;
+  const t0 = performance.now();
+  let rgb;
+  try { rgb = render(st.current, renderOpts()); } catch (e) { status('Render error: ' + e.message, 'err'); return; }
+  st.rgb = rgb;
+  const w = st.current.width, h = st.current.height, img = ctx.createImageData(w, h);
+  cv.width = w; cv.height = h;
+  for (let i = 0, j = 0; i < w * h; i++, j += 3) { img.data[4 * i] = rgb[j]; img.data[4 * i + 1] = rgb[j + 1]; img.data[4 * i + 2] = rgb[j + 2]; img.data[4 * i + 3] = 255; }
+  ctx.putImageData(img, 0, 0);
+  $('empty').classList.add('hidden'); $('stage').classList.remove('hidden');
+  applyZoom();
+  const s = st.spec, fs = frameSize(s), avail = st.buf.length - s.offset, n = Math.floor(avail / fs);
+  let msg = `${s.fmt} source ${st.original.width}×${st.original.height} → shown ${w}×${h} RGB888 · frame ${fs.toLocaleString()} B · ${n} frame(s) in file · ${(performance.now() - t0).toFixed(0)} ms`;
+  if (avail % fs) msg += ` · <span class="warn">file size is not a multiple of the frame size — check type/width/height</span>`;
+  status(msg);
+}
+
+function applyZoom() {
+  if (!st.rgb) return;
+  const w = cv.width, h = cv.height, view = $('view');
+  let z = st.zoom === 'fit' ? Math.min((view.clientWidth - 32) / w, (view.clientHeight - 32) / h) : +st.zoom;
+  z = Math.max(z, 0.01);
+  cv.style.width = (w * z) + 'px'; cv.style.height = (h * z) + 'px';
+  cv.style.imageRendering = z >= 1 ? 'pixelated' : 'auto';
+}
+
+function imgXY(ev) {
+  const r = cv.getBoundingClientRect();
+  return [Math.floor((ev.clientX - r.left) * cv.width / r.width), Math.floor((ev.clientY - r.top) * cv.height / r.height)];
+}
+
+// ---------- events
+$('drop').onclick = () => $('file').click();
+$('file').onchange = e => e.target.files[0] && loadFile(e.target.files[0]);
+['dragover', 'dragenter'].forEach(t => $('drop').addEventListener(t, e => { e.preventDefault(); $('drop').classList.add('over'); }));
+['dragleave', 'drop'].forEach(t => $('drop').addEventListener(t, e => { e.preventDefault(); $('drop').classList.remove('over'); }));
+$('drop').addEventListener('drop', e => e.dataTransfer.files[0] && loadFile(e.dataTransfer.files[0]));
+document.body.addEventListener('dragover', e => e.preventDefault());
+document.body.addEventListener('drop', e => { e.preventDefault(); e.dataTransfer.files[0] && loadFile(e.dataTransfer.files[0]); });
+
+['fmt', 'sensor', 'packing'].forEach(id => $(id).addEventListener('change', () => { updateVisibility(); if (st.buf) load(); }));
+['bits', 'cfa', 'rgbOrder'].forEach(id => $(id).addEventListener('change', () => st.buf && load()));
+['width', 'height', 'offset', 'stride', 'frame'].forEach(id => $(id).addEventListener('keydown', e => e.key === 'Enter' && load()));
+$('loadBtn').onclick = load;
+['demosaic', 'bayerView', 'awb', 'gamma', 'matrix', 'range'].forEach(id => $(id).addEventListener('change', () => { updateVisibility(); doRender(); }));
+$('black').addEventListener('change', doRender);
+
+$('guessBtn').onclick = () => {
+  if (!st.buf) { status('Choose a file first.', 'warn'); return; }
+  let hits; try { hits = guessResolutions(st.buf.length, readSpec()); } catch (e) { status('Error: ' + e.message, 'err'); return; }
+  $('guessList').innerHTML = hits.length ? 'Matches: ' + hits.map(([w, h, n]) => `<a data-w="${w}" data-h="${h}">${w}×${h}${n > 1 ? ` (${n} fr)` : ''}</a>`).join('')
+    : '<span style="color:var(--accent)">No common resolution matches this file size for this type.</span>';
+  $('guessList').querySelectorAll('a').forEach(a => a.onclick = () => { $('width').value = a.dataset.w; $('height').value = a.dataset.h; load(); });
+};
+
+$('applyBtn').onclick = () => {
+  if (!st.original) return;
+  try {
+    const [fr, used] = crop(st.original, st.spec, num('cx'), num('cy'), num('cw'), num('ch'));
+    ['cx', 'cy', 'cw', 'ch'].forEach((id, i) => $(id).value = used[i]);
+    st.current = downscale(fr, st.spec, num('down'));
+    $('procInfo').textContent = `Crop ${used[2]}×${used[3]} @ (${used[0]},${used[1]})` +
+      (num('down') > 1 ? `, downscaled 1/${num('down')}` : '') + ` → ${st.current.width}×${st.current.height} ${st.spec.fmt}. Use “Processed frame” to download it in ${st.spec.fmt}.`;
+    doRender();
+  } catch (e) { status('Error: ' + e.message, 'err'); }
+};
+$('resetBtn').onclick = () => { if (!st.original) return; st.current = st.original; $('down').value = '1';
+  $('cx').value = 0; $('cy').value = 0; $('cw').value = st.original.width; $('ch').value = st.original.height;
+  $('procInfo').textContent = 'Reset to the full frame.'; doRender(); };
+
+$('zoomSeg').querySelectorAll('button').forEach(b => b.onclick = () => {
+  $('zoomSeg').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+  st.zoom = b.dataset.z; applyZoom(); });
+window.addEventListener('resize', () => st.zoom === 'fit' && applyZoom());
+
+cv.addEventListener('mousemove', ev => {
+  if (!st.current) return;
+  const [x, y] = imgXY(ev);
+  if (x < 0 || y < 0 || x >= cv.width || y >= cv.height) return;
+  const i = (y * cv.width + x) * 3;
+  $('pix').textContent = `x=${x} y=${y}  src ${pixelInfo(st.current, x, y)}  →  RGB(${st.rgb[i]}, ${st.rgb[i + 1]}, ${st.rgb[i + 2]})`;
+});
+// Drag-select crop rectangle (on the unprocessed frame)
+let drag = null;
+cv.addEventListener('mousedown', ev => {
+  if (!st.current) return;
+  if (st.current !== st.original) { status('Press Reset before selecting a new crop on the full frame.', 'warn'); return; }
+  drag = imgXY(ev); ev.preventDefault();
+});
+window.addEventListener('mousemove', ev => {
+  if (!drag) return;
+  const [x1, y1] = imgXY(ev), clamp = (v, m) => Math.max(0, Math.min(m, v));
+  const x0 = Math.min(drag[0], clamp(x1, cv.width)), y0 = Math.min(drag[1], clamp(y1, cv.height));
+  const w = Math.abs(clamp(x1, cv.width) - drag[0]), h = Math.abs(clamp(y1, cv.height) - drag[1]);
+  const k = cv.getBoundingClientRect().width / cv.width, sel = $('sel');
+  sel.classList.remove('hidden');
+  Object.assign(sel.style, { left: x0 * k + 'px', top: y0 * k + 'px', width: w * k + 'px', height: h * k + 'px' });
+  $('cx').value = x0; $('cy').value = y0; $('cw').value = w; $('ch').value = h;
+});
+window.addEventListener('mouseup', () => { if (drag) { drag = null; setTimeout(() => $('sel').classList.add('hidden'), 600);
+  status('Crop region selected — press Apply.'); } });
+
+function download(blob, name) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+$('dlPng').onclick = () => st.rgb && cv.toBlob(b => download(b, `${st.name}_${cv.width}x${cv.height}_rgb888.png`), 'image/png');
+$('dlRgb').onclick = () => st.rgb && download(new Blob([st.rgb]), `${st.name}_${cv.width}x${cv.height}.rgb888`);
+$('dlRaw').onclick = () => {
+  if (!st.current) return;
+  const fr = st.current, bytes = encode(fr, withSize(st.spec, fr.width, fr.height));
+  download(new Blob([bytes]), `${st.name}_${fr.width}x${fr.height}.${outputExt(st.spec)}`);
+};
+
+updateVisibility();
+
+// ---------- test pattern generator UI
+Object.keys(PATTERNS).forEach(k => $('gPattern').add(new Option(k, k)));
+function updateGenVisibility() {
+  const p = $('gPattern').value, show = (sel, on) => document.querySelectorAll(sel).forEach(e => e.classList.toggle('hidden', !on));
+  $('gDesc').textContent = PATTERNS[p];
+  show('.g-cell', p === 'checker' || p === 'grid'); show('.g-color', p === 'solid'); show('.g-seed', p === 'noise');
+  show('.g-raw', FORMATS[$('fmt').value] === 'raw');
+}
+$('gPattern').addEventListener('change', () => { updateGenVisibility(); if (st.gen) { st.gen = $('gPattern').value; load(); } });
+['gCell', 'gColor', 'gSeed', 'gLinear', 'gBlack'].forEach(id => $(id).addEventListener('change', () => st.gen && load()));
+$('fmt').addEventListener('change', updateGenVisibility);
+['matrix', 'range'].forEach(id => $(id).addEventListener('change', () => st.gen && load()));
+$('genBtn').onclick = () => { st.gen = $('gPattern').value; $('offset').value = 0; $('stride').value = 0; $('frame').value = 0; load(); };
+$('genDl').onclick = () => { if (!st.gen || !st.buf) { status('Generate a pattern first.', 'warn'); return; }
+  download(new Blob([st.buf]), `${st.name}.${outputExt(st.spec)}`); };
+updateGenVisibility();
+</script>
+
+<script>
+// Offline support: register the service worker when served over http(s)
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+}
+</script>
+</body>
+</html>

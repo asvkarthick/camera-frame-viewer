@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://asvkk.github.io/camera-frame-viewer/sitemap.txt
